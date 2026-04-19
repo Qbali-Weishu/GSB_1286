@@ -1,0 +1,89 @@
+cleaning_rules:
+  remove_empty_rows:
+    enabled: true
+    description: "删除全空行"
+  
+  trim_whitespace:
+    enabled: true
+    description: "修剪字段首尾空格"
+  
+  email_lowercase:
+    enabled: true
+    description: "邮箱统一转小写"
+    target_fields:
+      - "email"
+      - "e-mail"
+      - "mail"
+      - "email_address"
+      - "contact_email"
+      - "work_email"
+      - "private_email"
+  
+  boolean_conversion:
+    enabled: true
+    description: "将中文布尔标识转换为标准布尔值"
+    true_values:
+      - "是"
+      - "对"
+      - "正确"
+      - "真"
+      - "有"
+      - "有效"
+      - "启用"
+      - "开启"
+      - "激活"
+      - "正常"
+      - "通过"
+      - "成功"
+      - "yes"
+      - "true"
+      - "y"
+      - "t"
+      - "1"
+    false_values:
+      - "否"
+      - "错"
+      - "错误"
+      - "假"
+      - "无"
+      - "无效"
+      - "禁用"
+      - "关闭"
+      - "停用"
+      - "异常"
+      - "失败"
+      - "no"
+      - "false"
+      - "n"
+      - "f"
+      - "0"
+    target_fields:
+      - "is_active"
+      - "is_valid"
+      - "status"
+      - "enabled"
+      - "valid"
+      - "active"
+  
+  phone_masking:
+    enabled: true
+    description: "手机号部分掩码处理"
+    mask_character: "*"
+    visible_start: 3
+    visible_end: 4
+    target_fields:
+      - "phone"
+      - "mobile"
+      - "cellphone"
+      - "telephone"
+      - "tel"
+
+error_handling:
+  max_stored_errors: 100
+  description: "最多存储的错误条数，大文件避免内存溢出"
+
+server:
+  host: "0.0.0.0"
+  port: 5001
+  debug: false
+  max_content_length: 104857600
