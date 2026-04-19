@@ -1,0 +1,54 @@
+cleaning_rules:
+  remove_empty_rows:
+    enabled: true
+    description: "删除全空行"
+  
+  trim_whitespace:
+    enabled: true
+    description: "修剪字段首尾空格"
+  
+  boolean_conversion:
+    enabled: true
+    description: "将中文布尔标识转换为标准布尔值"
+    true_values:
+      - "是"
+      - "对"
+      - "正确"
+      - "真"
+      - "有"
+      - "yes"
+      - "true"
+      - "y"
+      - "1"
+    false_values:
+      - "否"
+      - "错"
+      - "错误"
+      - "假"
+      - "无"
+      - "no"
+      - "false"
+      - "n"
+      - "0"
+    target_fields:
+      - "is_active"
+      - "is_valid"
+      - "status"
+      - "enabled"
+  
+  phone_masking:
+    enabled: true
+    description: "手机号部分掩码处理"
+    mask_character: "*"
+    visible_start: 3
+    visible_end: 4
+    target_fields:
+      - "phone"
+      - "mobile"
+      - "cellphone"
+      - "telephone"
+
+server:
+  host: "0.0.0.0"
+  port: 5001
+  max_content_length: 104857600
