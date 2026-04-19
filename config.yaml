@@ -7,6 +7,18 @@ cleaning_rules:
     enabled: true
     description: "修剪字段首尾空格"
   
+  email_lowercase:
+    enabled: true
+    description: "邮箱统一转小写"
+    target_fields:
+      - "email"
+      - "e-mail"
+      - "mail"
+      - "email_address"
+      - "contact_email"
+      - "work_email"
+      - "private_email"
+  
   boolean_conversion:
     enabled: true
     description: "将中文布尔标识转换为标准布尔值"
@@ -66,7 +78,12 @@ cleaning_rules:
       - "telephone"
       - "tel"
 
+error_handling:
+  max_stored_errors: 100
+  description: "最多存储的错误条数，大文件避免内存溢出"
+
 server:
   host: "0.0.0.0"
   port: 5001
+  debug: false
   max_content_length: 104857600

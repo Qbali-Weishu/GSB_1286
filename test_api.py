@@ -107,7 +107,6 @@ def test_empty_file():
         
         print(f"Status Code: {response.status_code}")
         print(f"Content-Type: {response.headers.get('Content-Type')}")
-        print(f"Response: {response.text[:200]}...")
         
         data_rows, errors, summary = parse_ndjson_response(response)
         
@@ -138,7 +137,6 @@ def test_invalid_encoding():
         
         print(f"Status Code: {response.status_code}")
         print(f"Content-Type: {response.headers.get('Content-Type')}")
-        print(f"Response: {response.text[:200]}...")
         
         data_rows, errors, summary = parse_ndjson_response(response)
         
@@ -167,30 +165,8 @@ def generate_large_csv(file_path, row_count=100000):
     return file_size
 
 
-def parse_ndjson_from_lines(lines):
-    data_rows = []
-    errors = []
-    summary = None
-    
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-            if obj.get("type") == "data":
-                data_rows.append(obj)
-            elif obj.get("type") == "error":
-                errors.append(obj)
-            elif obj.get("type") == "summary":
-                summary = obj
-        except json.JSONDecodeError:
-            print(f"Warning: Failed to parse line: {line[:50]}...")
-    
-    return data_rows, errors, summary
-
-
 def test_large_file_memory():
-    print("\n=== Testing Large File Memory Usage (Streaming) ===")
+    print("\n=== Testing Large File Memory Usage (NDJSON Streaming) ===")
     
     large_file_path = os.path.join(tempfile.gettempdir(), "large_test.csv")
     row_count = 50000
@@ -219,7 +195,6 @@ def test_large_file_memory():
         first_email = None
         summary_obj = None
         line_count = 0
-        error_lines = 0
         
         for line in response.iter_lines(decode_unicode=True):
             line_count += 1
@@ -234,22 +209,20 @@ def test_large_file_memory():
                         first_email = obj["data"].get("email", "")
                 elif obj.get("type") == "summary":
                     summary_obj = obj
-                elif obj.get("type") == "error":
-                    error_lines += 1
             except json.JSONDecodeError:
-                print(f"Warning: Failed to parse line #{line_count}: {line[:80]}...")
                 pass
         
         gc.collect()
         
         print(f"\nTotal lines received: {line_count}")
         print(f"Data rows received: {received_rows}")
-        print(f"Error lines: {error_lines}")
         if summary_obj:
             print(f"Summary row_count: {summary_obj.get('row_count', 0)}")
             print(f"Summary error_count: {summary_obj.get('error_count', 0)}")
         
         assert received_rows == row_count, f"Expected {row_count} data rows, got {received_rows}"
+        assert summary_obj["row_count"] == row_count
+        assert summary_obj["error_count"] == 0
         
         if first_email:
             assert first_email == first_email.lower(), f"Email should be lowercase: {first_email}"
@@ -353,36 +326,30 @@ def test_upload_and_clean():
         assert actual == expected, f"Row {idx+1}: {desc} failed. Got {actual}"
         print(f"   Row {idx+1}: {desc} ✓")
     
-    print("\n6. Testing phone_masking with structured result:")
+    print("\n6. Testing phone_masking (simple string format):")
     
     phone_test_cases = [
-        (0, "13800138001", "mobile", "138****8001", None),
-        (1, "  139-1234-5678  ", "mobile", "139****5678", None),
-        (2, "136.8888.9999", "mobile", "136****9999", None),
-        (3, "+86 137 7777 8888", "international", "+861377***8888", None),
-        (4, " +852 9123 4567 ", "international", "+852912*4567", None),
-        (5, "010-88887777", "landline", "01088**7777", None),
-        (6, " (021) 5555-6666 ", "landline", "02155**6666", None),
-        (7, "0755-12345678", "landline", "075512**5678", None),
-        (8, "13255556666", "mobile", "132****6666", None),
-        (9, " 131-7777-8888 ext 123 ", "mobile", "131****8888", "123"),
-        (10, "010-12345678转8001", "landline", "01012**5678", "8001"),
-        (11, "+1 202-555-0143", "international", "+120255*0143", None),
+        (0, "13800138001", "138****8001"),
+        (1, "  139-1234-5678  ", "139****5678"),
+        (2, "136.8888.9999", "136****9999"),
+        (3, "+86 137 7777 8888", "+861377***8888"),
+        (4, " +852 9123 4567 ", "+852912*4567"),
+        (5, "010-88887777", "01088**7777"),
+        (6, " (021) 5555-6666 ", "02155**6666"),
+        (7, "0755-12345678", "075512**5678"),
+        (8, "13255556666", "132****6666"),
+        (9, " 131-7777-8888 ext 123 ", "131****8888 ext:123"),
+        (10, "010-12345678转8001", "01012**5678 ext:8001"),
+        (11, "+1 202-555-0143", "+120255*0143"),
     ]
     
-    for idx, original, expected_type, expected_value, expected_ext in phone_test_cases:
-        phone_data = data_rows[idx]["data"]["phone"]
-        actual_value = phone_data.get("value", "")
-        actual_type = phone_data.get("type", "")
-        actual_ext = phone_data.get("extension")
+    for idx, original, expected in phone_test_cases:
+        actual = data_rows[idx]["data"]["phone"]
         
         print(f"   Row {idx+1}: {original}")
-        print(f"      -> value: {actual_value}, type: {actual_type}, extension: {actual_ext}")
+        print(f"      -> '{actual}'")
         
-        assert actual_type == expected_type, f"Row {idx+1}: Expected type '{expected_type}', got '{actual_type}'"
-        assert actual_value == expected_value, f"Row {idx+1}: Expected value '{expected_value}', got '{actual_value}'"
-        if expected_ext:
-            assert actual_ext == expected_ext, f"Row {idx+1}: Expected extension '{expected_ext}', got '{actual_ext}'"
+        assert actual == expected, f"Row {idx+1}: Expected '{expected}', got '{actual}'"
         print(f"      ✓")
     
     print("\n=== All Tests Passed! ===")

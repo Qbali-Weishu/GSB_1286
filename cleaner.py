@@ -16,16 +16,14 @@ class ProcessingError:
 
 class CSVCleaner:
     PHONE_PATTERNS = {
-        "international": re.compile(r"^(\+?\d{1,3})[-\s]?(\d{3,4})[-\s]?(\d{4})[-\s]?(\d{0,4})$"),
-        "mobile": re.compile(r"^1[3-9]\d{9}$"),
-        "landline": re.compile(r"^(0\d{2,3})[-\s]?(\d{7,8})$"),
-        "landline_with_paren": re.compile(r"^\((0\d{2,3})\)[-\s]?(\d{7,8})$"),
         "extension": re.compile(r"^(.*?)(?:ext|转|分机)[\s#-]*(\d+)$", re.IGNORECASE),
     }
 
     def __init__(self, config_path: str = "config.yaml"):
         self.config = self._load_config(config_path)
         self.rules = self.config.get("cleaning_rules", {})
+        self.error_config = self.config.get("error_handling", {})
+        self.max_stored_errors = self.error_config.get("max_stored_errors", 100)
         
     def _load_config(self, config_path: str) -> Dict:
         with open(config_path, "r", encoding="utf-8") as f:
@@ -40,10 +38,18 @@ class CSVCleaner:
         return {key: value.strip() if isinstance(value, str) else value for key, value in row.items()}
     
     def _lowercase_email(self, row: Dict[str, Any]) -> Dict[str, Any]:
-        email_fields = ["email", "e-mail", "mail", "email_address", "contact_email"]
+        email_config = self.rules.get("email_lowercase", {})
+        if not email_config.get("enabled", True):
+            return row
+        
+        target_fields = set(f.lower() for f in email_config.get("target_fields", []))
+        
         for key in row:
-            if isinstance(row[key], str) and (key.lower() in email_fields or "email" in key.lower()):
-                row[key] = row[key].lower()
+            if isinstance(row[key], str):
+                if key.lower() in target_fields:
+                    row[key] = row[key].lower()
+                elif "email" in key.lower():
+                    row[key] = row[key].lower()
         return row
     
     def _convert_boolean(self, value: Any) -> Any:
@@ -83,31 +89,17 @@ class CSVCleaner:
             phone = ext_match.group(1).strip()
             extension = ext_match.group(2)
         
+        if phone.startswith("+"):
+            normalized = re.sub(r"[-\s]", "", phone)
+            return normalized, extension, "international"
+        
         digits_only = re.sub(r"[-\s().]", "", phone)
         
-        if phone.startswith("+"):
-            int_match = self.PHONE_PATTERNS["international"].match(phone.replace("-", "").replace(" ", ""))
-            if int_match:
-                country_code = int_match.group(1)
-                if not country_code.startswith("+"):
-                    country_code = "+" + country_code
-                main_number = int_match.group(2) + int_match.group(3) + (int_match.group(4) or "")
-                return f"{country_code}{main_number}", extension, "international"
-        
-        if self.PHONE_PATTERNS["mobile"].match(digits_only):
+        if re.match(r"^1[3-9]\d{9}$", digits_only):
             return digits_only, extension, "mobile"
         
-        landline_match = self.PHONE_PATTERNS["landline"].match(digits_only)
-        if landline_match:
-            area_code = landline_match.group(1)
-            number = landline_match.group(2)
-            return f"{area_code}{number}", extension, "landline"
-        
-        paren_match = self.PHONE_PATTERNS["landline_with_paren"].match(phone)
-        if paren_match:
-            area_code = paren_match.group(1)
-            number = paren_match.group(2).replace("-", "").replace(" ", "")
-            return f"{area_code}{number}", extension, "landline"
+        if re.match(r"^0\d{2,3}\d{7,8}$", digits_only):
+            return digits_only, extension, "landline"
         
         return digits_only if digits_only else None, extension, "unknown"
     
@@ -117,25 +109,24 @@ class CSVCleaner:
         
         phone_config = self.rules.get("phone_masking", {})
         mask_char = phone_config.get("mask_character", "*")
+        visible_start = phone_config.get("visible_start", 3)
+        visible_end = phone_config.get("visible_end", 4)
         
         if phone_type == "mobile":
             if len(normalized_phone) == 11:
                 return normalized_phone[:3] + mask_char * 4 + normalized_phone[7:]
-            else:
-                visible_start = phone_config.get("visible_start", 3)
-                visible_end = phone_config.get("visible_end", 4)
-                if len(normalized_phone) > visible_start + visible_end:
-                    return normalized_phone[:visible_start] + mask_char * (len(normalized_phone) - visible_start - visible_end) + normalized_phone[-visible_end:]
-                return normalized_phone
+            elif len(normalized_phone) > visible_start + visible_end:
+                return normalized_phone[:visible_start] + mask_char * (len(normalized_phone) - visible_start - visible_end) + normalized_phone[-visible_end:]
+            return normalized_phone
         
         elif phone_type == "international":
             plus_match = re.match(r"^(\+\d{1,3})(\d+)$", normalized_phone)
             if plus_match:
                 country_code = plus_match.group(1)
                 main_number = plus_match.group(2)
-                if len(main_number) > 4:
-                    masked_main = main_number[:3] + mask_char * (len(main_number) - 7) + main_number[-4:] if len(main_number) > 7 else main_number[:3] + mask_char * (len(main_number) - 3)
-                    return f"{country_code}{masked_main}"
+                if len(main_number) > visible_end:
+                    start = min(3, len(main_number) - visible_end)
+                    return f"{country_code}{main_number[:start]}{mask_char * max(0, len(main_number) - start - visible_end)}{main_number[-visible_end:]}"
             return normalized_phone
         
         elif phone_type == "landline":
@@ -150,42 +141,39 @@ class CSVCleaner:
                 
                 area_code = normalized_phone[:area_code_len]
                 number = normalized_phone[area_code_len:]
-                if len(number) > 6:
-                    visible_start = 2
-                    visible_end = 4
-                    masked_number = number[:visible_start] + mask_char * (len(number) - visible_start - visible_end) + number[-visible_end:]
-                    return f"{area_code}{masked_number}"
-                elif len(number) > 4:
-                    masked_number = number[:2] + mask_char * (len(number) - 4)
-                    return f"{area_code}{masked_number}"
+                
+                if len(number) > 4:
+                    num_visible_start = 2
+                    num_visible_end = 4
+                    if len(number) > num_visible_start + num_visible_end:
+                        masked = f"{number[:num_visible_start]}{mask_char * (len(number) - num_visible_start - num_visible_end)}{number[-num_visible_end:]}"
+                    else:
+                        masked = f"{number[:num_visible_start]}{mask_char * max(0, len(number) - num_visible_start)}"
+                    return f"{area_code}{masked}"
             return normalized_phone
         
         else:
-            if len(normalized_phone) > 6:
-                return normalized_phone[:2] + mask_char * (len(normalized_phone) - 4) + normalized_phone[-2:]
+            if len(normalized_phone) > 4:
+                return normalized_phone[:2] + mask_char * max(0, len(normalized_phone) - 4) + normalized_phone[-2:]
             return normalized_phone
     
-    def _format_phone_result(self, masked_phone: str, extension: str, phone_type: str) -> Dict[str, Any]:
-        result = {
-            "value": masked_phone,
-            "type": phone_type,
-        }
-        if extension:
-            result["extension"] = extension
-        return result
-    
-    def _mask_phone(self, phone: str) -> Any:
+    def _mask_phone(self, phone: str) -> str:
         if not isinstance(phone, str):
-            return phone
+            return phone if phone is not None else ""
         
         normalized, extension, phone_type = self._parse_phone_number(phone)
         
         if not normalized:
-            return self._format_phone_result("", extension, "empty") if extension else ""
+            if extension:
+                return f"ext:{extension}"
+            return ""
         
         masked = self._mask_phone_number(normalized, phone_type)
         
-        return self._format_phone_result(masked, extension, phone_type)
+        if extension:
+            return f"{masked} ext:{extension}"
+        
+        return masked
     
     def process_row(self, row: Dict[str, str], row_number: int) -> Tuple[Optional[Dict[str, Any]], Optional[ProcessingError]]:
         if row is None:
