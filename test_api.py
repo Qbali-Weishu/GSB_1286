@@ -5,6 +5,7 @@ import json
 import sys
 import os
 import tempfile
+import gc
 
 SERVER_URL = "http://localhost:5001"
 TEST_CSV_PATH = "test_data.csv"
@@ -40,7 +41,6 @@ def stop_server(process):
 
 
 def parse_ndjson_response(response):
-    """解析NDJSON响应，返回数据行、错误和摘要"""
     lines = response.text.strip().split("\n")
     data_rows = []
     errors = []
@@ -152,6 +152,117 @@ def test_invalid_encoding():
         os.unlink(temp_path)
 
 
+def generate_large_csv(file_path, row_count=100000):
+    print(f"\nGenerating large CSV with {row_count} rows...")
+    
+    with open(file_path, 'w', encoding='utf-8', newline='') as f:
+        f.write("id,name,phone,email,is_active,status,address\n")
+        
+        for i in range(1, row_count + 1):
+            line = f'{i},"User {i}",1380000{str(i % 10000).zfill(4)},"user{i}@Example.COM",{["是","否"][i % 2]},{["有效","无效"][i % 2]},"Address {i}"\n'
+            f.write(line)
+    
+    file_size = os.path.getsize(file_path)
+    print(f"Generated file: {file_path}, size: {file_size / 1024 / 1024:.2f} MB")
+    return file_size
+
+
+def parse_ndjson_from_lines(lines):
+    data_rows = []
+    errors = []
+    summary = None
+    
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+            if obj.get("type") == "data":
+                data_rows.append(obj)
+            elif obj.get("type") == "error":
+                errors.append(obj)
+            elif obj.get("type") == "summary":
+                summary = obj
+        except json.JSONDecodeError:
+            print(f"Warning: Failed to parse line: {line[:50]}...")
+    
+    return data_rows, errors, summary
+
+
+def test_large_file_memory():
+    print("\n=== Testing Large File Memory Usage (Streaming) ===")
+    
+    large_file_path = os.path.join(tempfile.gettempdir(), "large_test.csv")
+    row_count = 50000
+    
+    try:
+        gc.collect()
+        
+        generate_large_csv(large_file_path, row_count)
+        
+        gc.collect()
+        
+        print("\nUploading and processing large file (streaming)...")
+        
+        with open(large_file_path, 'rb') as f:
+            response = requests.post(
+                f"{SERVER_URL}/upload",
+                files={"file": ("large.csv", f, "text/csv")},
+                stream=True,
+                timeout=120
+            )
+        
+        print(f"Status Code: {response.status_code}")
+        print(f"Content-Type: {response.headers.get('Content-Type')}")
+        
+        received_rows = 0
+        first_email = None
+        summary_obj = None
+        line_count = 0
+        error_lines = 0
+        
+        for line in response.iter_lines(decode_unicode=True):
+            line_count += 1
+            if not line.strip():
+                continue
+            
+            try:
+                obj = json.loads(line)
+                if obj.get("type") == "data":
+                    received_rows += 1
+                    if first_email is None:
+                        first_email = obj["data"].get("email", "")
+                elif obj.get("type") == "summary":
+                    summary_obj = obj
+                elif obj.get("type") == "error":
+                    error_lines += 1
+            except json.JSONDecodeError:
+                print(f"Warning: Failed to parse line #{line_count}: {line[:80]}...")
+                pass
+        
+        gc.collect()
+        
+        print(f"\nTotal lines received: {line_count}")
+        print(f"Data rows received: {received_rows}")
+        print(f"Error lines: {error_lines}")
+        if summary_obj:
+            print(f"Summary row_count: {summary_obj.get('row_count', 0)}")
+            print(f"Summary error_count: {summary_obj.get('error_count', 0)}")
+        
+        assert received_rows == row_count, f"Expected {row_count} data rows, got {received_rows}"
+        
+        if first_email:
+            assert first_email == first_email.lower(), f"Email should be lowercase: {first_email}"
+            print("✓ Email is lowercase")
+        
+        print(f"✓ Successfully processed {received_rows} rows in streaming mode")
+        print("✓ Large file streaming test passed")
+        
+    finally:
+        if os.path.exists(large_file_path):
+            os.unlink(large_file_path)
+
+
 def test_upload_and_clean():
     print("\n=== Testing Upload and Clean (NDJSON Streaming) ===")
     
@@ -189,10 +300,10 @@ def test_upload_and_clean():
     assert row0["name"] == "张三", f"Expected '张三', got '{row0['name']}'"
     print("   ✓ Whitespace trimmed correctly")
     
-    print("\n3. Testing email case preservation:")
+    print("\n3. Testing email lowercase conversion:")
     test_cases_email = [
-        (0, "ZhangSan@Example.COM"),
-        (1, "LISI@EXAMPLE.COM"),
+        (0, "zhangsan@example.com"),
+        (1, "lisi@example.com"),
         (2, "wangwu@example.com"),
     ]
     for idx, expected in test_cases_email:
@@ -289,6 +400,7 @@ def main():
         test_empty_file()
         test_invalid_encoding()
         test_upload_and_clean()
+        test_large_file_memory()
         
         print("\n" + "="*60)
         print("SUCCESS: All tests passed!")

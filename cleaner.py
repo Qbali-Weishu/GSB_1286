@@ -2,7 +2,7 @@ import csv
 import re
 import yaml
 from io import TextIOWrapper
-from typing import Generator, Dict, Any, List, Optional, Tuple
+from typing import Generator, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
 
 
@@ -34,10 +34,17 @@ class CSVCleaner:
     def _is_empty_row(self, row: Dict[str, str]) -> bool:
         if not row:
             return True
-        return all(value is None or value.strip() == "" for value in row.values())
+        return all(value is None or (isinstance(value, str) and value.strip() == "") for value in row.values())
     
     def _trim_whitespace(self, row: Dict[str, str]) -> Dict[str, str]:
         return {key: value.strip() if isinstance(value, str) else value for key, value in row.items()}
+    
+    def _lowercase_email(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        email_fields = ["email", "e-mail", "mail", "email_address", "contact_email"]
+        for key in row:
+            if isinstance(row[key], str) and (key.lower() in email_fields or "email" in key.lower()):
+                row[key] = row[key].lower()
+        return row
     
     def _convert_boolean(self, value: Any) -> Any:
         if value is None:
@@ -63,10 +70,6 @@ class CSVCleaner:
             return value
     
     def _parse_phone_number(self, phone: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-        """
-        解析电话号码，返回 (标准化号码, 分机号, 号码类型)
-        类型: mobile(手机号), landline(固话), international(国际号码), unknown(未知)
-        """
         if not isinstance(phone, str):
             return None, None, None
         
@@ -109,9 +112,6 @@ class CSVCleaner:
         return digits_only if digits_only else None, extension, "unknown"
     
     def _mask_phone_number(self, normalized_phone: str, phone_type: str) -> str:
-        """
-        根据号码类型进行掩码处理
-        """
         if not normalized_phone:
             return ""
         
@@ -140,7 +140,14 @@ class CSVCleaner:
         
         elif phone_type == "landline":
             if len(normalized_phone) >= 10:
-                area_code_len = 3 if normalized_phone.startswith("01") or normalized_phone.startswith("02") else 4
+                if normalized_phone.startswith("0"):
+                    if normalized_phone[1] in "12":
+                        area_code_len = 3
+                    else:
+                        area_code_len = 4
+                else:
+                    area_code_len = 3
+                
                 area_code = normalized_phone[:area_code_len]
                 number = normalized_phone[area_code_len:]
                 if len(number) > 6:
@@ -159,9 +166,6 @@ class CSVCleaner:
             return normalized_phone
     
     def _format_phone_result(self, masked_phone: str, extension: str, phone_type: str) -> Dict[str, Any]:
-        """
-        格式化电话号码结果，包含类型、掩码后号码、分机号
-        """
         result = {
             "value": masked_phone,
             "type": phone_type,
@@ -171,9 +175,6 @@ class CSVCleaner:
         return result
     
     def _mask_phone(self, phone: str) -> Any:
-        """
-        处理电话号码字段，返回结构化结果或掩码后字符串
-        """
         if not isinstance(phone, str):
             return phone
         
@@ -186,7 +187,7 @@ class CSVCleaner:
         
         return self._format_phone_result(masked, extension, phone_type)
     
-    def _process_row(self, row: Dict[str, str], row_number: int) -> Tuple[Optional[Dict[str, Any]], Optional[ProcessingError]]:
+    def process_row(self, row: Dict[str, str], row_number: int) -> Tuple[Optional[Dict[str, Any]], Optional[ProcessingError]]:
         if row is None:
             return None, None
         
@@ -196,6 +197,8 @@ class CSVCleaner:
         
         if self.rules.get("trim_whitespace", {}).get("enabled", True):
             row = self._trim_whitespace(row)
+        
+        row = self._lowercase_email(row)
         
         if self.rules.get("boolean_conversion", {}).get("enabled", True):
             target_fields = self.rules["boolean_conversion"].get("target_fields", [])
@@ -219,7 +222,7 @@ class CSVCleaner:
         for row in reader:
             row_number += 1
             try:
-                processed_row, error = self._process_row(row, row_number)
+                processed_row, error = self.process_row(row, row_number)
                 yield processed_row, error
             except Exception as e:
                 error = ProcessingError(
